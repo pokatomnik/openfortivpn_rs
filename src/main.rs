@@ -33,12 +33,12 @@ use openfortivpn_rs::tunnel::pppd::{
 use openfortivpn_rs::tunnel::session::TunnelSession;
 use openfortivpn_rs::user_input;
 
-fn run() -> Result<()> {
+fn run() -> Result<Option<(Config, Arc<AtomicBool>)>> {
     let cli = Cli::parse();
 
     if cli.version {
         println!("{}", env!("CARGO_PKG_VERSION"));
-        return Ok(());
+        return Ok(None);
     }
 
     let mut config = Config::from_sources(&cli)?;
@@ -69,23 +69,31 @@ fn run() -> Result<()> {
 
     let stop_requested = Arc::new(AtomicBool::new(false));
     install_ctrlc_handler(stop_requested.clone())?;
-    run_with_persistence(config, stop_requested)
+    Ok(Some((config, stop_requested)))
 }
 
 fn main() -> Result<()> {
-    let mut proceed = true;
+    let Some((config, stop_requested)) = run()? else {
+        return Ok(());
+    };
 
-    while proceed {
-        match run() {
+    loop {
+        let result = run_with_persistence(config.clone(), stop_requested.clone());
+        match result {
             Ok(_) => println!("Disconnected"),
             Err(err) => println!("Disconnected: {err}"),
-        };
-        proceed = dialoguer::Confirm::new()
-            .with_prompt("Do you want to reconnect?")
-            .wait_for_newline(false)
-            .report(false)
-            .interact()
-            .unwrap_or(false);
+        }
+
+        if stop_requested.load(Ordering::SeqCst)
+            || !dialoguer::Confirm::new()
+                .with_prompt("Do you want to reconnect?")
+                .wait_for_newline(false)
+                .report(false)
+                .interact()
+                .unwrap_or(false)
+        {
+            break;
+        }
     }
 
     Ok(())
