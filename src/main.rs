@@ -3,7 +3,9 @@ use std::io::Read;
 use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+#[cfg(unix)]
 use std::thread;
+#[cfg(unix)]
 use std::time::Duration;
 
 use clap::Parser;
@@ -78,7 +80,11 @@ fn main() -> Result<()> {
     };
 
     loop {
-        let result = run_with_persistence(config.clone(), stop_requested.clone());
+        let result = if config.proxy.is_some() {
+            proxy::run(config.clone(), stop_requested.clone())
+        } else {
+            run_tunnel(config.clone(), stop_requested.clone())
+        };
         match result {
             Ok(_) => println!("Disconnected"),
             Err(err) => println!("Disconnected: {err}"),
@@ -146,52 +152,6 @@ fn apply_stdin_cookie(config: &mut Config) -> Result<()> {
     }
     config.cookie = Some(svpn_cookie_with_prefix(&cookie));
     Ok(())
-}
-
-fn run_with_persistence(config: Config, stop_requested: Arc<AtomicBool>) -> Result<()> {
-    let mut reconnect_attempts = 0;
-    loop {
-        let result = if config.proxy.is_some() {
-            proxy::run(config.clone(), stop_requested.clone())
-        } else {
-            run_tunnel(config.clone(), stop_requested.clone())
-        };
-        if stop_requested.load(Ordering::SeqCst) || config.max_reconnects == 0 {
-            return result;
-        }
-
-        if let Err(err) = &result {
-            logger::warn(&format!("VPN tunnel terminated: {err}"));
-        }
-
-        if reconnect_attempts >= config.max_reconnects {
-            logger::warn(&format!(
-                "maximum reconnect attempts reached ({}); exiting",
-                config.max_reconnects
-            ));
-            return result;
-        }
-        reconnect_attempts += 1;
-
-        let interval = config.reconnect_delay.unwrap_or_default();
-        if interval > 0 {
-            logger::info(&format!(
-                "reconnecting in {interval} second(s) (attempt {reconnect_attempts}/{})",
-                config.max_reconnects
-            ));
-            for _ in 0..interval {
-                if stop_requested.load(Ordering::SeqCst) {
-                    return result;
-                }
-                thread::sleep(Duration::from_secs(1));
-            }
-        } else {
-            logger::info(&format!(
-                "reconnecting immediately (attempt {reconnect_attempts}/{})",
-                config.max_reconnects
-            ));
-        }
-    }
 }
 
 #[cfg(unix)]
