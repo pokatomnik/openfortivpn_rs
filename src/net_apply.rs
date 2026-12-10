@@ -7,7 +7,18 @@ use std::process::{Command, Stdio};
 
 use crate::error::{OpenfortivpnError, Result};
 use crate::logger;
-use crate::net_plan::{NetworkAction, NetworkPlan, Platform};
+use crate::net_plan::{
+    format_route_destination, NetworkAction, NetworkPlan, Platform, DEFAULT_VPN_ROUTE,
+};
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod route_log;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use route_log::AppliedRoutesFile;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const APPLIED_ROUTES_PATH: &str = "/tmp/vpn_routes_applied.txt";
 
 const RESOLV_CONF_PATH: &str = "/etc/resolv.conf";
 const RESOLVCONF_CANDIDATES: &[&str] = &["/sbin/resolvconf", "/usr/sbin/resolvconf", "resolvconf"];
@@ -29,6 +40,8 @@ impl Default for ApplyOptions {
 #[derive(Debug, Default)]
 pub struct AppliedNetworkPlan {
     applied: Vec<AppliedNetworkAction>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    routes_file: Option<AppliedRoutesFile>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,6 +77,17 @@ impl AppliedNetworkPlan {
         self.applied.is_empty()
     }
 
+    fn record_route(&mut self, route: &str) {
+        logger::info(&format!("applied VPN route {}", route.escape_debug()));
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(file) = &mut self.routes_file {
+            if let Err(err) = file.append(route) {
+                logger::warn(&format!("could not write {}: {err}", file.path.display()));
+                self.routes_file = None;
+            }
+        }
+    }
+
     pub fn rollback(mut self) -> Result<()> {
         let mut first_error = None;
         while let Some(action) = self.applied.pop() {
@@ -90,11 +114,12 @@ impl AppliedNetworkPlan {
                     &[],
                     build_macos_scutil_remove_script(&key).as_bytes(),
                 ),
-                AppliedNetworkAction::ResolvConfFile { added_lines } => {
-                    let current = fs::read(RESOLV_CONF_PATH)?;
-                    let restored = remove_added_dns_lines(&current, &added_lines);
-                    fs::write(RESOLV_CONF_PATH, restored).map_err(Into::into)
-                }
+                AppliedNetworkAction::ResolvConfFile { added_lines } => fs::read(RESOLV_CONF_PATH)
+                    .and_then(|current| {
+                        let restored = remove_added_dns_lines(&current, &added_lines);
+                        fs::write(RESOLV_CONF_PATH, restored)
+                    })
+                    .map_err(Into::into),
             };
 
             if let Err(err) = result {
@@ -116,8 +141,41 @@ pub fn apply_network_plan(
     plan: &NetworkPlan,
     options: &ApplyOptions,
 ) -> Result<AppliedNetworkPlan> {
-    let mut applied = AppliedNetworkPlan::default();
+    let applied = AppliedNetworkPlan {
+        applied: Vec::new(),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        routes_file: open_applied_routes_file(plan, Path::new(APPLIED_ROUTES_PATH)),
+    };
+    apply_network_actions(plan, options, applied)
+}
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn open_applied_routes_file(plan: &NetworkPlan, path: &Path) -> Option<AppliedRoutesFile> {
+    if !plan.actions.iter().any(|action| {
+        matches!(
+            action,
+            NetworkAction::ProtectTunnelRoute { .. }
+                | NetworkAction::RunCommand { .. }
+                | NetworkAction::ReplaceDefaultRoute { .. }
+        )
+    }) {
+        return None;
+    }
+
+    match AppliedRoutesFile::open(path) {
+        Ok(file) => Some(file),
+        Err(err) => {
+            logger::warn(&format!("could not open {}: {err}", path.display()));
+            None
+        }
+    }
+}
+
+fn apply_network_actions(
+    plan: &NetworkPlan,
+    options: &ApplyOptions,
+    mut applied: AppliedNetworkPlan,
+) -> Result<AppliedNetworkPlan> {
     for action in &plan.actions {
         let result = match action {
             NetworkAction::DropWrongTunnelRoute {
@@ -131,16 +189,17 @@ pub fn apply_network_plan(
             NetworkAction::ProtectTunnelRoute { platform, endpoint } => {
                 protect_tunnel_route(*platform, *endpoint, &mut applied)
             }
-            NetworkAction::RunCommand { program, args } => {
-                run_command(program, args)?;
+            NetworkAction::RunCommand { program, args } => run_command(program, args).map(|()| {
                 if let Some(rollback_args) = rollback_args_for_command(program, args) {
                     applied.applied.push(AppliedNetworkAction::Command {
                         program: program.clone(),
                         rollback_args,
                     });
                 }
-                Ok(())
-            }
+                if let Some(route) = added_route_destination(program, args) {
+                    applied.record_route(&route);
+                }
+            }),
             NetworkAction::ReplaceDefaultRoute {
                 platform,
                 interface,
@@ -168,6 +227,11 @@ pub fn apply_network_plan(
             }
             return Err(err);
         }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Some(file) = &applied.routes_file {
+        logger::info(&format!("VPN routes saved to {}", file.path.display()));
     }
 
     Ok(applied)
@@ -380,6 +444,7 @@ fn apply_default_route(
         interface: interface.to_owned(),
         restore,
     });
+    applied.record_route(DEFAULT_VPN_ROUTE);
     Ok(())
 }
 
@@ -665,6 +730,23 @@ fn rollback_args_for_command(program: &str, args: &[String]) -> Option<Vec<Strin
     }
 
     None
+}
+
+fn added_route_destination(program: &str, args: &[String]) -> Option<String> {
+    match args {
+        [route, add, destination, ..] if program == "ip" && route == "route" && add == "add" => {
+            Some(destination.clone())
+        }
+        [add, net, destination, netmask, mask, ..]
+            if program.ends_with("route")
+                && add == "add"
+                && net == "-net"
+                && netmask == "-netmask" =>
+        {
+            Some(format_route_destination(destination, mask))
+        }
+        _ => None,
+    }
 }
 
 fn apply_macos_scutil_dns(
@@ -1031,6 +1113,60 @@ mod tests {
         assert_eq!(
             rollback_args_for_command("echo", &["hello".to_owned()]),
             None
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn records_successful_routes_and_removes_journal_on_disconnect_or_apply_failure() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let script = temp.path().join("route");
+        let journal = temp.path().join("vpn_routes_applied.txt");
+        let calls = script.with_extension("calls");
+        fs::write(
+            &script,
+            "#!/bin/sh\nprintf '%s %s\\n' \"$1\" \"$3\" >> \"$0.calls\"\ntest \"$3\" != '198.51.100.0'\n",
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let route_action = |destination: &str| NetworkAction::RunCommand {
+            program: script.to_str().unwrap().to_owned(),
+            args: [
+                "add",
+                "-net",
+                destination,
+                "-netmask",
+                "255.255.255.0",
+                "10.0.0.2",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+        };
+        let mut plan = NetworkPlan {
+            actions: vec![route_action("192.0.2.0")],
+        };
+        let apply = |plan: &NetworkPlan| {
+            let applied = AppliedNetworkPlan {
+                routes_file: open_applied_routes_file(plan, &journal),
+                ..AppliedNetworkPlan::default()
+            };
+            apply_network_actions(plan, &ApplyOptions::default(), applied)
+        };
+
+        let applied = apply(&plan).unwrap();
+        assert_eq!(fs::read_to_string(&journal).unwrap(), "192.0.2.0/24\n");
+        applied.rollback().unwrap();
+        assert!(!journal.exists());
+
+        plan.actions.push(route_action("198.51.100.0"));
+        assert!(apply(&plan).is_err());
+        assert!(!journal.exists());
+        assert_eq!(
+            fs::read_to_string(calls).unwrap(),
+            "add 192.0.2.0\ndelete 192.0.2.0\nadd 192.0.2.0\nadd 198.51.100.0\ndelete 192.0.2.0\n"
         );
     }
 

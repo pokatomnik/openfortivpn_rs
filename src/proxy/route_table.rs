@@ -125,8 +125,11 @@ mod tests {
     }
 
     #[test]
-    fn split_routes_allow_only_matching_destinations() {
-        let cfg = Config::default();
+    fn split_routes_allow_matching_destinations_even_when_blacklisted_for_system_vpn() {
+        let cfg = Config {
+            routes_blacklist: vec!["10.10.0.0/16".to_owned()],
+            ..Config::default()
+        };
         let vpn = vpn_config_with_routes(vec![Ipv4Route {
             destination: "10.10.0.0".to_owned(),
             mask: "255.255.0.0".to_owned(),

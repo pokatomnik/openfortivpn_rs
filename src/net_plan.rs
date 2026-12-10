@@ -3,6 +3,8 @@ use std::net::Ipv4Addr;
 use crate::auth::portal::{Ipv4Route, VpnConfigXml};
 use crate::config::Config;
 
+pub(crate) const DEFAULT_VPN_ROUTE: &str = "0.0.0.0/0";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Platform {
     Linux,
@@ -60,9 +62,8 @@ pub fn plan_network_actions(
             actions.push(NetworkAction::ProtectTunnelRoute { platform, endpoint });
         }
         actions.extend(plan_routes(
+            config,
             &vpn_config.split_routes,
-            config.half_internet_routes,
-            vpn_config.gateway.as_deref(),
             platform,
             interface,
         ));
@@ -81,24 +82,43 @@ pub fn plan_network_actions(
 }
 
 fn plan_routes(
+    config: &Config,
     split_routes: &[Ipv4Route],
-    half_internet_routes: bool,
-    _gateway: Option<&str>,
     platform: Platform,
     interface: &str,
 ) -> Vec<NetworkAction> {
     if !split_routes.is_empty() {
         return split_routes
             .iter()
-            .filter_map(|route| route_action(route, platform, interface))
+            .filter_map(|route| {
+                let gateway = route.gateway.as_deref()?;
+                route_action_from_parts(
+                    config,
+                    &route.destination,
+                    &route.mask,
+                    Some(gateway),
+                    platform,
+                    interface,
+                )
+            })
             .collect();
     }
 
-    if half_internet_routes {
-        return vec![
-            route_action_from_parts("0.0.0.0", "128.0.0.0", None, platform, interface),
-            route_action_from_parts("128.0.0.0", "128.0.0.0", None, platform, interface),
-        ];
+    if config.half_internet_routes {
+        return ["0.0.0.0", "128.0.0.0"]
+            .into_iter()
+            .filter_map(|destination| {
+                route_action_from_parts(config, destination, "128.0.0.0", None, platform, interface)
+            })
+            .collect();
+    }
+
+    if config
+        .routes_blacklist
+        .iter()
+        .any(|route| route == DEFAULT_VPN_ROUTE)
+    {
+        return Vec::new();
     }
 
     vec![NetworkAction::ReplaceDefaultRoute {
@@ -107,31 +127,22 @@ fn plan_routes(
     }]
 }
 
-fn route_action(route: &Ipv4Route, platform: Platform, interface: &str) -> Option<NetworkAction> {
-    let gateway = route.gateway.as_deref()?;
-    Some(route_action_from_parts(
-        &route.destination,
-        &route.mask,
-        Some(gateway),
-        platform,
-        interface,
-    ))
-}
-
 fn route_action_from_parts(
+    config: &Config,
     destination: &str,
     mask: &str,
     gateway: Option<&str>,
     platform: Platform,
     interface: &str,
-) -> NetworkAction {
-    match platform {
+) -> Option<NetworkAction> {
+    let route = format_route_destination(destination, mask);
+    if config.routes_blacklist.contains(&route) {
+        return None;
+    }
+
+    Some(match platform {
         Platform::Linux => {
-            let destination = match ipv4_mask_to_prefix(mask) {
-                Some(prefix) => format!("{destination}/{prefix}"),
-                None => format!("{destination}/{mask}"),
-            };
-            let mut args = vec!["route".to_owned(), "add".to_owned(), destination];
+            let mut args = vec!["route".to_owned(), "add".to_owned(), route];
             if let Some(gateway) = gateway {
                 args.push("via".to_owned());
                 args.push(gateway.to_owned());
@@ -162,6 +173,13 @@ fn route_action_from_parts(
                 args,
             }
         }
+    })
+}
+
+pub(crate) fn format_route_destination(destination: &str, mask: &str) -> String {
+    match ipv4_mask_to_prefix(mask) {
+        Some(prefix) => format!("{destination}/{prefix}"),
+        None => format!("{destination}/{mask}"),
     }
 }
 
@@ -360,6 +378,73 @@ mod tests {
 
         assert_eq!(plan.actions.len(), 1);
         assert!(matches!(plan.actions[0], NetworkAction::RunCommand { .. }));
+    }
+
+    #[test]
+    fn filters_only_literal_matches_on_both_platforms() {
+        let cfg = Config::parse_config_file(
+            "set-dns = false\nroutesBlacklist = ['10.10.0.0/16', '10.10.0.0/024']",
+        )
+        .unwrap();
+        let mut vpn = vpn_config();
+        let specific_route = Ipv4Route {
+            mask: "255.255.255.0".to_owned(),
+            ..vpn.split_routes[0].clone()
+        };
+        vpn.split_routes.push(specific_route.clone());
+
+        for platform in [Platform::Linux, Platform::MacOs] {
+            let plan = plan_network_actions(&cfg, &vpn, platform, "ppp0", None);
+            let expected = plan_network_actions(
+                &Config {
+                    set_dns: false,
+                    ..Config::default()
+                },
+                &VpnConfigXml {
+                    split_routes: vec![specific_route.clone()],
+                    ..vpn.clone()
+                },
+                platform,
+                "ppp0",
+                None,
+            );
+            assert_eq!(plan, expected);
+        }
+    }
+
+    #[test]
+    fn keeps_split_tunnel_when_every_gateway_route_is_blacklisted() {
+        let cfg = Config {
+            routes_blacklist: vec!["10.10.0.0/16".to_owned()],
+            half_internet_routes: true,
+            set_dns: false,
+            ..Config::default()
+        };
+
+        let plan = plan_network_actions(&cfg, &vpn_config(), Platform::Linux, "ppp0", None);
+
+        assert!(plan.actions.is_empty());
+    }
+
+    #[test]
+    fn filters_generated_full_tunnel_routes_by_the_same_exact_match() {
+        let mut cfg = Config {
+            routes_blacklist: vec![DEFAULT_VPN_ROUTE.to_owned(), "0.0.0.0/1".to_owned()],
+            set_dns: false,
+            ..Config::default()
+        };
+        let mut vpn = vpn_config();
+        vpn.split_routes.clear();
+
+        let default_plan = plan_network_actions(&cfg, &vpn, Platform::Linux, "ppp0", None);
+        assert!(default_plan.actions.is_empty());
+
+        cfg.half_internet_routes = true;
+        let half_plan = plan_network_actions(&cfg, &vpn, Platform::Linux, "ppp0", None);
+        let [NetworkAction::RunCommand { args, .. }] = half_plan.actions.as_slice() else {
+            panic!("expected one remaining half-internet route");
+        };
+        assert_eq!(args[2], "128.0.0.0/1");
     }
 
     #[test]

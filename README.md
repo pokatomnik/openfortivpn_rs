@@ -128,6 +128,7 @@ boolean value means `false`.
 | --- | --- | --- | --- | --- |
 | `ifname = "ppp0"` | `--ifname ppp0` | Optional | Auto-detected | Preferred interface for system routes and DNS. `pppd-ifname` takes precedence. |
 | `set-routes = false` | `--set-routes=false` | Optional | `true` | Apply VPN routes in system mode or populate the VPN route table in proxy mode. |
+| `routesBlacklist = ['198.51.100.0/24']` |  | Optional | `[]` | Skip exact IPv4 route destinations in system tunnel mode. |
 | `half-internet-routes = true` | `--half-internet-routes=true` | Optional | `false` | Use two `/1` routes for full tunneling. Gateway split routes take precedence. |
 | `set-dns = false` | `--set-dns=false` | Optional | `true` | Apply VPN DNS configuration in system mode. |
 | `use-resolvconf = false` | `--use-resolvconf=false` | Optional | `true` | Use `resolvconf` when available. macOS tries `scutil` first. The final fallback is `/etc/resolv.conf`. |
@@ -244,6 +245,26 @@ to matching IPv4 destinations over PPP and opens direct connections for other
 destinations. Setting `set-routes = false` gives the proxy an empty VPN route
 table. Proxy DNS uses the servers from VPN XML independently of `set-dns`.
 The proxy supports IPv4 TCP `CONNECT` and DNS A queries over TCP.
+
+### Filtering system VPN routes
+
+Add the route destinations to the TOML profile selected with `--config`.
+
+```toml
+routesBlacklist = ['198.51.100.0/24', '203.0.113.128/25']
+```
+
+Copy each `address/prefix` exactly as logged. The address and prefix spelling
+are preserved for literal comparison. Malformed route strings are skipped.
+The filter covers both gateway split routes and locally generated `/0` or `/1`
+VPN routes. An advertised split list keeps split-tunnel mode even when every
+entry is filtered. SOCKS5H uses its own routing table and ignores this setting.
+
+The client logs `applied VPN route` after each successful VPN route install and
+writes one route destination per line to `/tmp/vpn_routes_applied.txt`. The file
+is removed during disconnect cleanup. If multiple sessions run concurrently,
+the first session to open the file owns it. To diagnose a service while the
+tunnel is up, use the [VPN route diagnostic skill](skills/diagnose-vpn-routes/SKILL.md).
 
 Running as root?
 ----------------

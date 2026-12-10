@@ -64,6 +64,11 @@ pub struct Config {
     pub iface_name: Option<String>,
     pub sni: Option<String>,
     pub set_routes: bool,
+    #[serde(
+        rename = "routesBlacklist",
+        deserialize_with = "deserialize_routes_blacklist"
+    )]
+    pub routes_blacklist: Vec<String>,
     pub set_dns: bool,
     pub half_internet_routes: bool,
     pub use_syslog: bool,
@@ -117,6 +122,7 @@ impl Default for Config {
             iface_name: None,
             sni: None,
             set_routes: true,
+            routes_blacklist: Vec::new(),
             set_dns: true,
             half_internet_routes: false,
             use_syslog: false,
@@ -351,6 +357,35 @@ where
     Ok(T::default())
 }
 
+fn deserialize_routes_blacklist<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Vec<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Vec::<String>::deserialize(deserializer)?
+        .into_iter()
+        .filter(|route| is_ipv4_route(route))
+        .collect())
+}
+
+fn is_ipv4_route(route: &str) -> bool {
+    let Some((address, prefix)) = route.split_once('/') else {
+        return false;
+    };
+
+    // macOS route also accepts IPv4 networks with omitted trailing octets.
+    let mut octets = address.split('.');
+    octets.clone().count() <= 4
+        && octets.all(|octet| {
+            (octet.len() == 1 || !octet.starts_with('0'))
+                && octet.bytes().all(|byte| byte.is_ascii_digit())
+                && octet.parse::<u8>().is_ok()
+        })
+        && prefix.bytes().all(|byte| byte.is_ascii_digit())
+        && prefix.parse::<u8>().is_ok_and(|prefix| prefix <= 32)
+}
+
 fn deserialize_trusted_certs<'de, D>(deserializer: D) -> std::result::Result<Vec<String>, D::Error>
 where
     D: Deserializer<'de>,
@@ -501,6 +536,20 @@ mod tests {
     }
 
     #[test]
+    fn skips_invalid_blacklist_entries_and_preserves_valid_route_text() {
+        let cfg = Config::parse_config_file(
+            "routesBlacklist = ['1.2.3/24', '4.5.6.7/16', '192.0.2.0/024',
+            'broken', '256.0.0.1/32', '192.0.2.0/33', '192.0.2.0/+24', ' 192.0.2.0/24']",
+        )
+        .unwrap();
+
+        assert_eq!(
+            cfg.routes_blacklist,
+            ["1.2.3/24", "4.5.6.7/16", "192.0.2.0/024"]
+        );
+    }
+
+    #[test]
     fn ignores_cookie_settings_in_profile() {
         let cfg = Config::parse_config_file("cookie = 'example'\ncookie-on-stdin = true").unwrap();
 
@@ -560,6 +609,7 @@ mod tests {
                 port = 8443
                 username = 'profile-user'
                 set-dns = false
+                routesBlacklist = ['192.0.2.0/24']
                 trusted-cert = ['{DIGEST_A}', '{DIGEST_B}']
                 "#,
             ),
@@ -582,6 +632,7 @@ mod tests {
         assert_eq!(cfg.gateway_port, 8443);
         assert_eq!(cfg.username, "cli-user");
         assert!(cfg.set_dns);
+        assert_eq!(cfg.routes_blacklist, ["192.0.2.0/24"]);
         assert_eq!(
             cfg.trusted_certs,
             [DIGEST_A, DIGEST_B, DIGEST_C].map(str::to_ascii_lowercase)
