@@ -3,6 +3,8 @@ use std::path::PathBuf;
 
 use clap::{ArgAction, Parser};
 
+use crate::config::parse_bool;
+
 #[derive(Debug, Parser)]
 #[command(name = "openfortivpn")]
 #[command(about = "Client for PPP+TLS VPN tunnel services", long_about = None)]
@@ -15,7 +17,7 @@ pub struct Cli {
     #[arg(long, action = ArgAction::SetTrue)]
     pub version: bool,
 
-    /// Specify a custom configuration file
+    /// Specify a TOML configuration file
     #[arg(short = 'c', long = "config")]
     pub config: Option<PathBuf>,
 
@@ -201,20 +203,7 @@ pub struct Cli {
 }
 
 fn parse_cli_bool(value: &str) -> Result<bool, String> {
-    if value.is_empty() {
-        return Ok(false);
-    }
-    if value.eq_ignore_ascii_case("true") {
-        return Ok(true);
-    }
-    if value.eq_ignore_ascii_case("false") {
-        return Ok(false);
-    }
-    match value.parse::<u8>() {
-        Ok(0) => Ok(false),
-        Ok(1) => Ok(true),
-        _ => Err(format!("bad boolean value: {value}")),
-    }
+    parse_bool(value).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

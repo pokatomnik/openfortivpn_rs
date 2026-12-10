@@ -8,6 +8,14 @@ local SOCKS5H proxy. [Original C project](https://github.com/adrienverge/openfor
 Usage
 -----
 
+```text
+openfortivpn [OPTIONS] [GATEWAY]
+```
+
+The CLI consists of a single command. `GATEWAY` is the optional positional
+argument in `HOST[:PORT]` form. A connection requires a host from this argument
+or from the selected profile.
+
 ```shell
 sudo openfortivpn --config "$HOME/.config/openfortivpn_rs/work"
 ```
@@ -58,84 +66,128 @@ Use `--config` or `-c` to select a profile such as
 `$HOME/.config/openfortivpn_rs/work`. The path and filename extension are
 arbitrary. Runs without `--config` use the built-in defaults and CLI arguments.
 
-The profile is UTF-8 text with one `key = value` pair per line. The first
-`=` separates the key and value, and surrounding whitespace is trimmed. Empty
-lines, lines starting with `#`, and lines without `=` are skipped. Quotes and
-inline comments become part of the value. Unknown keys and invalid values for
-typed options produce an error.
+The profile is a TOML file with top-level `key = value` entries. Quote strings,
+use `true` or `false` for booleans, and use integers for ports and delays.
+`#` starts a comment outside quoted strings. Unknown or duplicate keys and
+invalid values produce an error.
 
-```ini
-host = vpn-gateway
+```toml
+host = "vpn-gateway"
 port = 8443
-username = foo
-realm = employees
+username = "foo"
+realm = "employees"
 set-routes = true
 set-dns = true
 ```
 
-Command-line options override profile values. The last occurrence of a key wins
-within a profile. Repeated `trusted-cert` values from the profile and CLI are
-combined. Boolean values accept `true`, `false`, `1`, or `0`, and an empty
-value means `false`.
+Command-line options override profile values. A positional gateway with a
+port overrides both `host` and `port`. A positional gateway by itself
+overrides `host` and uses the port from the profile or its default. Values of
+`trusted-cert` from the profile and repeated `--trusted-cert` flags are combined.
 
-### Authentication and session
+### Migrating an older profile
 
-* `host` - VPN gateway hostname or address.
-* `port` - VPN gateway port. Defaults to `443`.
-* `username` - VPN username.
-* `password` - VPN password.
-* `otp` - one-time password / token code.
-* `otp-prompt` - prefix used to find the OTP prompt in the gateway's challenge.
-* `otp-delay` - delay in seconds before sending OTP.
-* `no-ftm-push` - disable FortiToken Mobile push flow.
-* `pinentry` - pinentry program used to request secrets.
-* `realm` - authentication realm.
-* `saml-login` - enable SAML login with a callback port from `1` to `65535`. The CLI flag `--saml-login` uses port `8020` when given without a value.
+1. Quote text values, including hostnames, usernames, passwords, paths, proxy
+   addresses, and TLS versions. Keep any `#` or `=` that belongs to a string
+   inside its quotes. Escape double quotes and backslashes in double-quoted
+   strings.
+2. Keep ports and OTP delays as integers. Translate boolean `1` to `true` and
+   boolean `0` or an empty boolean value to `false`.
+3. Keep the last effective value for a repeated scalar key. Combine repeated
+   `trusted-cert` entries into one array of digest strings.
 
-### Tunnel and network setup
+### Profile keys and corresponding command-line options
 
-* `ifname` - preferred interface for applying system routes and DNS.
-* `set-routes` - install VPN routes. Enabled by default.
-* `half-internet-routes` - use two `/1` routes for full tunneling. Split routes from the gateway take precedence.
-* `set-dns` - install VPN DNS configuration. Enabled by default.
-* `use-resolvconf` - use `resolvconf` when available. Enabled by default. On macOS, the client tries `scutil` first. The fallback is `/etc/resolv.conf`.
-* `proxy` - start a local SOCKS5H proxy on the given IP address and port, for example `127.0.0.1:1180`.
+Defaults apply when neither the profile nor the command line supplies a value.
+The Required column describes the value needed for a connection. Most values
+can come from either source. Command-line options that take a boolean value
+accept `true` and `false` case-insensitively and `1` and `0`. An empty command-line
+boolean value means `false`.
 
-### PPP / pppd
+#### Gateway and authentication
 
-* `pppd-use-peerdns` - let `pppd` request peer DNS servers. Disabled by default.
-* `pppd-log` - pppd log file path.
-* `pppd-plugin` - pppd plugin path.
-* `pppd-ipparam` - pppd `ipparam` value.
-* `pppd-ifname` - pppd interface name.
-* `pppd-call` - pppd call profile name.
-* `pppd-accept-remote` - accept remote PPP address. Enabled by default.
-* `ppp-system` - select `ppp -direct` with the given system profile.
+| TOML example | CLI example | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `host = "vpn.example.com"` | `vpn.example.com` | For a connection | Unset | VPN gateway hostname or address. |
+| `port = 8443` | `vpn.example.com:8443` | Optional | `443` | VPN gateway TCP port from 1 to 65535. |
+| `username = "alice"` | `--username alice`, `-u alice` | For password login | Unset | VPN account username. A session cookie, SAML login, or a client certificate can supply authentication. |
+| `password = "example-password"` | `--password example-password`, `-p example-password` | Optional | Prompt for password login | VPN account password. |
+| `cookie = "example-cookie"` | `--cookie example-cookie` | Optional | Unset | Supply an SVPNCOOKIE value with the CLI flag. The profile key is accepted for compatibility and ignored. |
+| `cookie-on-stdin = true` | `--cookie-on-stdin` | Optional | `false` | Read SVPNCOOKIE from stdin. `--cookie` takes precedence. The profile key is accepted for compatibility and ignored. |
+| `realm = "employees"` | `--realm employees` | Optional | Unset | Authentication realm. |
+| `saml-login = 8020` | `--saml-login=8020` | Optional | Disabled | Start a SAML callback listener on a loopback port from 1 to 65535. Bare `--saml-login` selects `8020`. |
+| `otp = "123456"` | `--otp 123456`, `-o 123456` | Optional | Unset | Supply a one-time password. The client prompts when a code is needed. |
+| `otp-prompt = "Enter token"` | `--otp-prompt "Enter token"` | Optional | `Please` | Marker used to locate the prompt in the gateway's OTP challenge. |
+| `otp-delay = 2` | `--otp-delay 2` | Optional | `0` seconds | Wait before submitting an OTP. |
+| `no-ftm-push = true` | `--no-ftm-push` | Optional | `false` | Disable FortiToken Mobile push authentication. |
+| `pinentry = "pinentry-mac"` | `--pinentry pinentry-mac` | Optional | Terminal prompt | Use this program to request passwords and OTPs. |
 
-### TLS and certificates
+#### Tunnel and network setup
 
-* `sni` - TLS server name override. The gateway host is used by default.
-* `trusted-cert` - accept a gateway certificate matching a SHA-256 digest of 64 hex digits. Can be repeated.
-* `user-cert` - client certificate in PEM format.
-* `user-key` - unencrypted client private key in PEM format. Defaults to the `user-cert` file.
-* `insecure-ssl` - disable certificate verification. Disabled by default.
+| TOML example | CLI example | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `ifname = "ppp0"` | `--ifname ppp0` | Optional | Auto-detected | Preferred interface for system routes and DNS. `pppd-ifname` takes precedence. |
+| `set-routes = false` | `--set-routes=false` | Optional | `true` | Apply VPN routes in system mode or populate the VPN route table in proxy mode. |
+| `half-internet-routes = true` | `--half-internet-routes=true` | Optional | `false` | Use two `/1` routes for full tunneling. Gateway split routes take precedence. |
+| `set-dns = false` | `--set-dns=false` | Optional | `true` | Apply VPN DNS configuration in system mode. |
+| `use-resolvconf = false` | `--use-resolvconf=false` | Optional | `true` | Use `resolvconf` when available. macOS tries `scutil` first. The final fallback is `/etc/resolv.conf`. |
+| `proxy = "127.0.0.1:1180"` | `--proxy 127.0.0.1:1180` | Optional | System tunnel mode | Run a local SOCKS5H proxy on the given IP address and port. |
 
-The Rustls backend uses the system trust store. `ca-file` and `pem-passphrase`
-are accepted and have no effect. The client uses its default TLS versions for both
-`min-tls = 1.2` and `min-tls = 1.3`. Attempts to connect with `min-tls = 1.0`,
-`min-tls = 1.1`, `cipher-list`, `seclevel-1 = true`, or a `pkcs11:` URI for
-`user-cert` or `user-key` return an error.
+#### PPP backend
 
-### Logging and HTTP
+| TOML example | CLI example | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `pppd-use-peerdns = true` | `--pppd-use-peerdns=true` | Optional | `false` | Ask the PPP peer for DNS servers using `pppd`. |
+| `pppd-log = "/var/log/pppd.log"` | `--pppd-log /var/log/pppd.log` | Optional | Standard error | Enable `pppd` debug logging to the specified file. |
+| `pppd-plugin = "/usr/lib/pppd/plugin.so"` | `--pppd-plugin /usr/lib/pppd/plugin.so` | Optional | Unset | Load a `pppd` plugin. |
+| `pppd-ipparam = "work"` | `--pppd-ipparam work` | Optional | Unset | Pass an `ipparam` value to `pppd`. |
+| `pppd-ifname = "ppp0"` | `--pppd-ifname ppp0` | Optional | Assigned by `pppd` | Request a PPP interface name. |
+| `pppd-call = "work"` | `--pppd-call work` | Optional | Built-in `pppd` arguments | Select a `pppd` peer profile with `call`. Additional configured `pppd` options are appended. |
+| `pppd-accept-remote = false` | `--pppd-accept-remote=false` | Optional | `true` | Allow the PPP peer to specify its address. Bare `--pppd-accept-remote` sets `true`. |
+| `ppp-system = "work"` | `--ppp-system work` | Optional | `/usr/sbin/pppd` | Select `/usr/sbin/ppp -direct` with the named system profile. |
 
-* `use-syslog` - log to syslog on Unix.
-* `user-agent` - HTTP User-Agent sent to the VPN gateway. Defaults to `Mozilla/5.0 SV1`.
-* `hostcheck` - hostcheck response value.
-* `check-virtual-desktop` - virtual desktop check response value.
+#### TLS and certificates
 
-Use `-v` or `-q` on the command line to adjust verbosity. Session cookies are
-supplied with `--cookie` or `--cookie-on-stdin`. The corresponding profile keys
-`cookie` and `cookie-on-stdin` are ignored.
+| TOML example | CLI example | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `sni = "vpn.example.com"` | `--sni vpn.example.com` | Optional | Gateway host | TLS server name used for SNI and certificate verification. |
+| `trusted-cert = ["0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"]` | `--trusted-cert "$SHA256"` | Optional | `[]` | Trust a certificate matching a SHA-256 digest of 64 hex digits. The profile accepts one string or an array. Set `SHA256` to the digest for the CLI example. |
+| `user-cert = "cert.pem"` | `--user-cert cert.pem` | For client certificate authentication | Unset | Client certificate chain in PEM format. |
+| `user-key = "key.pem"` | `--user-key key.pem` | Optional | Read from `user-cert` | Unencrypted PEM private key for the client certificate. |
+| `ca-file = "ca.pem"` | `--ca-file ca.pem` | Optional | System trust store | Compatibility option. Rustls uses the system trust store. |
+| `pem-passphrase = "example-passphrase"` | `--pem-passphrase example-passphrase` | Optional | Unset | Compatibility option. Rustls reads unencrypted keys. |
+| `insecure-ssl = true` | `--insecure-ssl` | Optional | `false` | Disable gateway certificate verification. |
+| `min-tls = "1.2"` | `--min-tls 1.2` | Optional | Rustls protocol defaults | Values `"1.2"` and `"1.3"` use the protocol defaults. Rustls rejects `"1.0"` and `"1.1"`. |
+| `cipher-list = "DEFAULT"` | `--cipher-list DEFAULT` | Optional | Unset | OpenSSL cipher list. Rustls rejects this option when set. |
+| `seclevel-1 = true` | `--seclevel-1` | Optional | `false` | OpenSSL security-level override. Rustls rejects this option when enabled. |
+
+Rustls requires PEM files for `user-cert` and `user-key`. A `pkcs11:` URI
+produces an error.
+
+#### Logging and HTTP
+
+| TOML example | CLI example | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `use-syslog = true` | `--use-syslog` | Optional | `false` | Send logs to syslog on Unix. |
+| `user-agent = "VPN Client"` | `--user-agent "VPN Client"` | Optional | `Mozilla/5.0 SV1` | HTTP User-Agent header. |
+| `hostcheck = "example-response"` | `--hostcheck example-response` | Optional | Unset | Hostcheck response value submitted during login. |
+| `check-virtual-desktop = "example-response"` | `--check-virtual-desktop example-response` | Optional | Unset | Virtual desktop check response value submitted during login. |
+
+### Additional command-line flags
+
+| Flag | Required | Default | CLI example | Description |
+| --- | --- | --- | --- | --- |
+| `--config <PATH>`, `-c <PATH>` | Optional | Use built-in settings | `--config "$HOME/.config/openfortivpn_rs/work"`, `-c work.conf` | Read the specified TOML profile. |
+| `--help`, `-h` | Optional | `false` | `--help`, `-h` | Print usage and exit. |
+| `--version` | Optional | `false` | `--version` | Print the program version and exit. |
+| `--no-routes` | Optional | `false` | `--no-routes` | Disable `set-routes`, including an explicit `--set-routes` value. |
+| `--no-dns` | Optional | `false` | `--no-dns` | Disable `set-dns`, including an explicit `--set-dns` value. |
+| `--pppd-no-peerdns` | Optional | `false` | `--pppd-no-peerdns` | Disable `pppd-use-peerdns`, including an explicit `--pppd-use-peerdns` value. |
+| `-v` | Optional | Zero increases | `-vv` | Increase log verbosity by one per occurrence. |
+| `-q` | Optional | Zero decreases | `-qq` | Decrease log verbosity by one per occurrence. |
+
+Verbosity starts at `3` and is clamped to the range `0` to `6` after applying
+`-v` and `-q`.
 
 ## Reconnecting
 
@@ -173,7 +225,7 @@ Run a local SOCKS5H proxy with `--proxy`.
 openfortivpn vpn-gateway:8443 --username=foo --proxy 127.0.0.1:1180
 ```
 
-You can also put `proxy = 127.0.0.1:1180` in the profile.
+You can also put `proxy = "127.0.0.1:1180"` in the profile.
 
 ```shell
 openfortivpn --config "$HOME/.config/openfortivpn_rs/work"

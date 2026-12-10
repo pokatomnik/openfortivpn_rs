@@ -34,8 +34,8 @@ pub enum OpenfortivpnError {
     #[error("bad boolean value: {0}")]
     BadBoolean(String),
 
-    #[error("bad integer value for {key}: {value}")]
-    BadInteger { key: String, value: String },
+    #[error("invalid TOML configuration{0}")]
+    InvalidConfig(String),
 
     #[error("bad port for {key}: {value}")]
     BadPort { key: String, value: String },
@@ -45,9 +45,6 @@ pub enum OpenfortivpnError {
 
     #[error("bad certificate sha256 digest: {0}")]
     BadCertificateDigest(String),
-
-    #[error("unknown configuration key: {0}")]
-    UnknownConfigKey(String),
 
     #[error("HDLC output buffer too small")]
     HdlcBufferTooSmall,

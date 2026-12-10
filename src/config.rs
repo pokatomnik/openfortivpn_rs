@@ -1,6 +1,10 @@
 use std::fs;
 use std::net::SocketAddr;
+use std::num::NonZeroU16;
 use std::path::Path;
+
+use serde::de::{self, IgnoredAny};
+use serde::{Deserialize, Deserializer};
 
 use crate::cli::Cli;
 use crate::error::{OpenfortivpnError, Result};
@@ -10,7 +14,8 @@ pub const SHA256_DIGEST_HEX_LEN: usize = 64;
 pub const DEFAULT_LOG_VERBOSITY: u8 = 3;
 pub const MAX_LOG_VERBOSITY: u8 = 6;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
 pub enum TlsVersion {
     Tls10,
     Tls11,
@@ -18,15 +23,36 @@ pub enum TlsVersion {
     Tls13,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl TryFrom<String> for TlsVersion {
+    type Error = OpenfortivpnError;
+
+    fn try_from(value: String) -> Result<Self> {
+        match value.as_str() {
+            "1.0" => Ok(Self::Tls10),
+            "1.1" => Ok(Self::Tls11),
+            "1.2" => Ok(Self::Tls12),
+            "1.3" => Ok(Self::Tls13),
+            _ => Err(OpenfortivpnError::BadTlsVersion(value)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "kebab-case", deny_unknown_fields)]
 pub struct Config {
+    #[serde(rename = "host")]
     pub gateway_host: String,
+    #[serde(rename = "port", deserialize_with = "deserialize_port")]
     pub gateway_port: u16,
     pub username: String,
     pub password: Option<String>,
+    #[serde(deserialize_with = "ignore_profile_value")]
     pub cookie: Option<String>,
+    #[serde(deserialize_with = "ignore_profile_value")]
     pub cookie_on_stdin: bool,
+    #[serde(rename = "saml-login", deserialize_with = "deserialize_optional_port")]
     pub saml_port: Option<u16>,
+    #[serde(skip)]
     pub saml_session_id: Option<String>,
     pub otp: Option<String>,
     pub otp_prompt: Option<String>,
@@ -34,12 +60,14 @@ pub struct Config {
     pub no_ftm_push: bool,
     pub pinentry: Option<String>,
     pub realm: Option<String>,
+    #[serde(rename = "ifname")]
     pub iface_name: Option<String>,
     pub sni: Option<String>,
     pub set_routes: bool,
     pub set_dns: bool,
     pub half_internet_routes: bool,
     pub use_syslog: bool,
+    #[serde(skip)]
     pub log_verbosity: u8,
     pub use_resolvconf: bool,
     pub user_agent: String,
@@ -61,6 +89,10 @@ pub struct Config {
     pub cipher_list: Option<String>,
     pub min_tls: Option<TlsVersion>,
     pub seclevel_1: bool,
+    #[serde(
+        rename = "trusted-cert",
+        deserialize_with = "deserialize_trusted_certs"
+    )]
     pub trusted_certs: Vec<String>,
     pub proxy: Option<SocketAddr>,
 }
@@ -118,11 +150,10 @@ impl Default for Config {
 
 impl Config {
     pub fn from_sources(cli: &Cli) -> Result<Self> {
-        let mut cfg = Config::default();
-
-        if let Some(config_path) = cli.config.as_deref() {
-            cfg.merge(Self::from_file(config_path)?);
-        }
+        let mut cfg = match &cli.config {
+            Some(path) => Self::from_file(path)?,
+            None => Self::default(),
+        };
 
         cfg.apply_cli(cli)?;
         Ok(cfg)
@@ -134,128 +165,25 @@ impl Config {
     }
 
     pub fn parse_config_file(contents: &str) -> Result<Self> {
-        let mut cfg = Config::default();
-
-        for raw_line in contents.lines() {
-            let line = raw_line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-
-            let Some((key, value)) = line.split_once('=') else {
-                // The C implementation warns and continues. For the Rust parser
-                // we keep that compatibility by ignoring malformed non-key lines.
-                continue;
-            };
-
-            cfg.apply_pair(key.trim(), value.trim())?;
-        }
-
-        Ok(cfg)
-    }
-
-    fn merge(&mut self, other: Self) {
-        if !other.gateway_host.is_empty() {
-            self.gateway_host = other.gateway_host;
-        }
-        if other.gateway_port != DEFAULT_GATEWAY_PORT {
-            self.gateway_port = other.gateway_port;
-        }
-        if !other.username.is_empty() {
-            self.username = other.username;
-        }
-        merge_option(&mut self.password, other.password);
-        merge_option(&mut self.cookie, other.cookie);
-        self.cookie_on_stdin |= other.cookie_on_stdin;
-        merge_option(&mut self.saml_port, other.saml_port);
-        merge_option(&mut self.saml_session_id, other.saml_session_id);
-        merge_option(&mut self.otp, other.otp);
-        merge_option(&mut self.otp_prompt, other.otp_prompt);
-        if other.otp_delay != 0 {
-            self.otp_delay = other.otp_delay;
-        }
-        self.no_ftm_push |= other.no_ftm_push;
-        merge_option(&mut self.pinentry, other.pinentry);
-        merge_option(&mut self.realm, other.realm);
-        merge_option(&mut self.iface_name, other.iface_name);
-        merge_option(&mut self.sni, other.sni);
-        self.set_routes = other.set_routes;
-        self.set_dns = other.set_dns;
-        self.half_internet_routes = other.half_internet_routes;
-        self.use_syslog |= other.use_syslog;
-        self.log_verbosity = other.log_verbosity;
-        self.use_resolvconf = other.use_resolvconf;
-        if other.user_agent != Config::default().user_agent {
-            self.user_agent = other.user_agent;
-        }
-        merge_option(&mut self.hostcheck, other.hostcheck);
-        merge_option(&mut self.check_virtual_desktop, other.check_virtual_desktop);
-        self.pppd_use_peerdns = other.pppd_use_peerdns;
-        merge_option(&mut self.pppd_log, other.pppd_log);
-        merge_option(&mut self.pppd_plugin, other.pppd_plugin);
-        merge_option(&mut self.pppd_ipparam, other.pppd_ipparam);
-        merge_option(&mut self.pppd_ifname, other.pppd_ifname);
-        merge_option(&mut self.pppd_call, other.pppd_call);
-        self.pppd_accept_remote = other.pppd_accept_remote;
-        merge_option(&mut self.ppp_system, other.ppp_system);
-        merge_option(&mut self.ca_file, other.ca_file);
-        merge_option(&mut self.user_cert, other.user_cert);
-        merge_option(&mut self.user_key, other.user_key);
-        merge_option(&mut self.pem_passphrase, other.pem_passphrase);
-        self.insecure_ssl |= other.insecure_ssl;
-        merge_option(&mut self.cipher_list, other.cipher_list);
-        merge_option(&mut self.min_tls, other.min_tls);
-        self.seclevel_1 |= other.seclevel_1;
-        self.trusted_certs.extend(other.trusted_certs);
-        merge_option(&mut self.proxy, other.proxy);
-    }
-
-    fn apply_pair(&mut self, key: &str, value: &str) -> Result<()> {
-        match key {
-            "host" => self.gateway_host = value.to_owned(),
-            "port" => self.gateway_port = parse_port(key, value)?,
-            "username" => self.username = value.to_owned(),
-            "password" => self.password = Some(value.to_owned()),
-            "otp" => self.otp = Some(value.to_owned()),
-            "otp-prompt" => self.otp_prompt = Some(value.to_owned()),
-            "otp-delay" => self.otp_delay = parse_u32(key, value)?,
-            "cookie" | "cookie-on-stdin" => {}
-            "no-ftm-push" => self.no_ftm_push = parse_bool(value)?,
-            "pinentry" => self.pinentry = Some(value.to_owned()),
-            "realm" => self.realm = Some(value.to_owned()),
-            "ifname" => self.iface_name = Some(value.to_owned()),
-            "sni" => self.sni = Some(value.to_owned()),
-            "set-routes" => self.set_routes = parse_bool(value)?,
-            "half-internet-routes" => self.half_internet_routes = parse_bool(value)?,
-            "set-dns" => self.set_dns = parse_bool(value)?,
-            "pppd-use-peerdns" => self.pppd_use_peerdns = parse_bool(value)?,
-            "pppd-log" => self.pppd_log = Some(value.to_owned()),
-            "pppd-plugin" => self.pppd_plugin = Some(value.to_owned()),
-            "pppd-ipparam" => self.pppd_ipparam = Some(value.to_owned()),
-            "pppd-ifname" => self.pppd_ifname = Some(value.to_owned()),
-            "pppd-call" => self.pppd_call = Some(value.to_owned()),
-            "pppd-accept-remote" => self.pppd_accept_remote = parse_bool(value)?,
-            "ppp-system" => self.ppp_system = Some(value.to_owned()),
-            "use-syslog" => self.use_syslog = parse_bool(value)?,
-            "use-resolvconf" => self.use_resolvconf = parse_bool(value)?,
-            "trusted-cert" => self.push_trusted_cert(value)?,
-            "ca-file" => self.ca_file = Some(value.to_owned()),
-            "user-cert" => self.user_cert = Some(value.to_owned()),
-            "saml-login" => self.saml_port = Some(parse_port(key, value)?),
-            "user-key" => self.user_key = Some(value.to_owned()),
-            "pem-passphrase" => self.pem_passphrase = Some(value.to_owned()),
-            "insecure-ssl" => self.insecure_ssl = parse_bool(value)?,
-            "cipher-list" => self.cipher_list = Some(value.to_owned()),
-            "min-tls" => self.min_tls = Some(parse_tls_version(value)?),
-            "seclevel-1" => self.seclevel_1 = parse_bool(value)?,
-            "user-agent" => self.user_agent = value.to_owned(),
-            "hostcheck" => self.hostcheck = Some(value.to_owned()),
-            "check-virtual-desktop" => self.check_virtual_desktop = Some(value.to_owned()),
-            "proxy" => self.proxy = Some(parse_socket_addr("proxy", value)?),
-            other => return Err(OpenfortivpnError::UnknownConfigKey(other.to_owned())),
-        }
-
-        Ok(())
+        toml::from_str(contents).map_err(|error| {
+            // TOML errors may include source text or values. Report only the location.
+            let location = error
+                .span()
+                .and_then(|span| contents.get(..span.start))
+                .map(|before| {
+                    let line = before.bytes().filter(|&byte| byte == b'\n').count() + 1;
+                    let column = before
+                        .rsplit('\n')
+                        .next()
+                        .unwrap_or_default()
+                        .chars()
+                        .count()
+                        + 1;
+                    format!(" at line {line}, column {column}")
+                })
+                .unwrap_or_default();
+            OpenfortivpnError::InvalidConfig(location)
+        })
     }
 
     fn apply_cli(&mut self, cli: &Cli) -> Result<()> {
@@ -350,7 +278,8 @@ impl Config {
             self.check_virtual_desktop = Some(value.clone());
         }
         for digest in &cli.trusted_cert {
-            self.push_trusted_cert(digest)?;
+            self.trusted_certs
+                .push(normalize_trusted_cert(digest.clone())?);
         }
         if cli.insecure_ssl {
             self.insecure_ssl = true;
@@ -359,7 +288,7 @@ impl Config {
             self.cipher_list = Some(value.clone());
         }
         if let Some(value) = &cli.min_tls {
-            self.min_tls = Some(parse_tls_version(value)?);
+            self.min_tls = Some(TlsVersion::try_from(value.clone())?);
         }
         if cli.seclevel_1 {
             self.seclevel_1 = true;
@@ -397,14 +326,59 @@ impl Config {
 
         Ok(())
     }
+}
 
-    fn push_trusted_cert(&mut self, digest: &str) -> Result<()> {
-        if digest.len() != SHA256_DIGEST_HEX_LEN || !digest.chars().all(|c| c.is_ascii_hexdigit()) {
-            return Err(OpenfortivpnError::BadCertificateDigest(digest.to_owned()));
-        }
-        self.trusted_certs.push(digest.to_ascii_lowercase());
-        Ok(())
+fn deserialize_port<'de, D>(deserializer: D) -> std::result::Result<u16, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    NonZeroU16::deserialize(deserializer).map(NonZeroU16::get)
+}
+
+fn deserialize_optional_port<'de, D>(deserializer: D) -> std::result::Result<Option<u16>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    deserialize_port(deserializer).map(Some)
+}
+
+fn ignore_profile_value<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default,
+{
+    IgnoredAny::deserialize(deserializer)?;
+    Ok(T::default())
+}
+
+fn deserialize_trusted_certs<'de, D>(deserializer: D) -> std::result::Result<Vec<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum TrustedCerts {
+        Single(String),
+        List(Vec<String>),
     }
+
+    let digests = match TrustedCerts::deserialize(deserializer)? {
+        TrustedCerts::Single(digest) => vec![digest],
+        TrustedCerts::List(digests) => digests,
+    };
+    digests
+        .into_iter()
+        .map(|digest| normalize_trusted_cert(digest).map_err(de::Error::custom))
+        .collect()
+}
+
+fn normalize_trusted_cert(mut digest: String) -> Result<String> {
+    if digest.len() != SHA256_DIGEST_HEX_LEN || !digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err(OpenfortivpnError::BadCertificateDigest(digest));
+    }
+    digest.make_ascii_lowercase();
+    Ok(digest)
 }
 
 pub fn svpn_cookie_with_prefix(value: &str) -> String {
@@ -437,45 +411,14 @@ pub fn parse_bool(value: &str) -> Result<bool> {
     }
 }
 
-fn parse_socket_addr(key: &str, value: &str) -> Result<SocketAddr> {
-    value
-        .parse()
-        .map_err(|_| OpenfortivpnError::Network(format!("bad socket address for {key}: {value}")))
-}
-
 fn parse_port(key: &str, value: &str) -> Result<u16> {
-    let port = value
-        .parse::<u16>()
+    value
+        .parse::<NonZeroU16>()
+        .map(NonZeroU16::get)
         .map_err(|_| OpenfortivpnError::BadPort {
             key: key.to_owned(),
             value: value.to_owned(),
-        })?;
-    if port == 0 {
-        return Err(OpenfortivpnError::BadPort {
-            key: key.to_owned(),
-            value: value.to_owned(),
-        });
-    }
-    Ok(port)
-}
-
-fn parse_u32(key: &str, value: &str) -> Result<u32> {
-    value
-        .parse::<u32>()
-        .map_err(|_| OpenfortivpnError::BadInteger {
-            key: key.to_owned(),
-            value: value.to_owned(),
         })
-}
-
-fn parse_tls_version(value: &str) -> Result<TlsVersion> {
-    match value {
-        "1.0" => Ok(TlsVersion::Tls10),
-        "1.1" => Ok(TlsVersion::Tls11),
-        "1.2" => Ok(TlsVersion::Tls12),
-        "1.3" => Ok(TlsVersion::Tls13),
-        other => Err(OpenfortivpnError::BadTlsVersion(other.to_owned())),
-    }
 }
 
 fn parse_gateway(value: &str) -> Result<(String, Option<u16>)> {
@@ -487,15 +430,14 @@ fn parse_gateway(value: &str) -> Result<(String, Option<u16>)> {
     Ok((value.to_owned(), None))
 }
 
-fn merge_option<T>(dst: &mut Option<T>, src: Option<T>) {
-    if src.is_some() {
-        *dst = src;
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::Parser;
+
+    const DIGEST_A: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    const DIGEST_B: &str = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+    const DIGEST_C: &str = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
 
     #[test]
     fn maps_cli_verbosity_like_c() {
@@ -518,26 +460,135 @@ mod tests {
     }
 
     #[test]
-    fn parses_basic_config_file() {
-        let cfg = Config::parse_config_file(
+    fn parses_toml_profile() {
+        let cfg = Config::parse_config_file(&format!(
             r#"
             # comment
-            host = vpn-gateway
+            host = "vpn.example"
             port = 8443
-            username = foo
-            password = bar
-            set-dns = 0
-            trusted-cert = e46d4aff08ba6914e64daa85bc6112a422fa7ce16631bff0b592a28556f993db
+            username = 'example-user'
+            password = "example#value=with\\slash\"" # inline comment
+            set-dns = false
+            saml-login = 8020
+            ifname = "ppp0"
+            min-tls = "1.2"
+            proxy = "[::1]:1180"
+            otp-delay = 9
+            trusted-cert = "{DIGEST_A}"
             "#,
-        )
+        ))
         .unwrap();
 
-        assert_eq!(cfg.gateway_host, "vpn-gateway");
+        assert_eq!(cfg.gateway_host, "vpn.example");
         assert_eq!(cfg.gateway_port, 8443);
-        assert_eq!(cfg.username, "foo");
-        assert_eq!(cfg.password.as_deref(), Some("bar"));
+        assert_eq!(cfg.username, "example-user");
+        assert_eq!(cfg.password.as_deref(), Some("example#value=with\\slash\""));
         assert!(!cfg.set_dns);
-        assert_eq!(cfg.trusted_certs.len(), 1);
+        assert_eq!(cfg.saml_port, Some(8020));
+        assert_eq!(cfg.iface_name.as_deref(), Some("ppp0"));
+        assert_eq!(cfg.min_tls, Some(TlsVersion::Tls12));
+        assert_eq!(cfg.proxy, Some("[::1]:1180".parse().unwrap()));
+        assert_eq!(cfg.otp_delay, 9);
+        assert_eq!(cfg.trusted_certs, [DIGEST_A.to_ascii_lowercase()]);
+    }
+
+    #[test]
+    fn empty_profile_uses_defaults() {
+        assert_eq!(
+            Config::parse_config_file("# empty profile\n").unwrap(),
+            Config::default()
+        );
+    }
+
+    #[test]
+    fn ignores_cookie_settings_in_profile() {
+        let cfg = Config::parse_config_file("cookie = 'example'\ncookie-on-stdin = true").unwrap();
+
+        assert_eq!(cfg.cookie, None);
+        assert!(!cfg.cookie_on_stdin);
+    }
+
+    #[test]
+    fn rejects_invalid_profiles() {
+        for contents in [
+            "host = vpn.example",
+            "host = 'one'\nhost = 'two'",
+            "unknown-key = true",
+            "log-verbosity = 4",
+            "saml-session-id = 'example'",
+            "set-dns = 0",
+            "port = 0",
+            "port = 65536",
+            "saml-login = 0",
+            "otp-delay = -1",
+            "otp-delay = 4294967296",
+            "min-tls = 1.2",
+            "min-tls = '1.4'",
+            "proxy = 'invalid-address'",
+            "trusted-cert = ['invalid-digest']",
+        ] {
+            assert!(
+                matches!(
+                    Config::parse_config_file(contents),
+                    Err(OpenfortivpnError::InvalidConfig(_))
+                ),
+                "accepted an invalid profile: {contents}"
+            );
+        }
+    }
+
+    #[test]
+    fn profile_errors_report_location_without_values() {
+        let error =
+            Config::parse_config_file("host = 'vpn.example'\nport = 'example-value'").unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            "invalid TOML configuration at line 2, column 8"
+        );
+        assert!(!format!("{error:?}").contains("example-value"));
+    }
+
+    #[test]
+    fn cli_overrides_profile_and_appends_trusted_certs() {
+        let profile = tempfile::NamedTempFile::new().unwrap();
+        fs::write(
+            profile.path(),
+            format!(
+                r#"
+                host = 'profile.example'
+                port = 8443
+                username = 'profile-user'
+                set-dns = false
+                trusted-cert = ['{DIGEST_A}', '{DIGEST_B}']
+                "#,
+            ),
+        )
+        .unwrap();
+        let mut cli = Cli::parse_from([
+            "openfortivpn",
+            "--config",
+            profile.path().to_str().unwrap(),
+            "cli.example",
+            "--username",
+            "cli-user",
+            "--set-dns=1",
+            "--trusted-cert",
+            DIGEST_C,
+        ]);
+
+        let cfg = Config::from_sources(&cli).unwrap();
+        assert_eq!(cfg.gateway_host, "cli.example");
+        assert_eq!(cfg.gateway_port, 8443);
+        assert_eq!(cfg.username, "cli-user");
+        assert!(cfg.set_dns);
+        assert_eq!(
+            cfg.trusted_certs,
+            [DIGEST_A, DIGEST_B, DIGEST_C].map(str::to_ascii_lowercase)
+        );
+
+        cli.gateway = Some("cli.example:9443".to_owned());
+        assert_eq!(Config::from_sources(&cli).unwrap().gateway_port, 9443);
     }
 
     #[test]
@@ -557,8 +608,6 @@ mod tests {
 
     #[test]
     fn from_sources_does_not_load_default_config_path() {
-        use clap::Parser;
-
         let cli = Cli::parse_from(["openfortivpn", "vpn.example"]);
         let cfg = Config::from_sources(&cli).unwrap();
         assert_eq!(cfg.gateway_host, "vpn.example");
