@@ -52,7 +52,7 @@ fn hints_line(app: &App) -> String {
         return " Disconnecting, please wait...".to_owned();
     }
     let hints = String::from(
-        " Enter connect  d disconnect  r reconnect  t cookie  n new  e edit  x del  a add  s settings  l log  ? help  q quit",
+        " ? help  q quit  Enter connect  d disconnect  r reconnect  t cookie  n new  e edit  x del  a add  s settings  l log",
     );
     hints
 }
@@ -424,12 +424,13 @@ fn draw_modal(frame: &mut Frame, modal: &Modal, area: Rect) {
                 "l           cycle log verbosity",
                 "↑↓ / j k    select connection",
                 "PgUp PgDn   scroll log   Home/End: oldest/follow",
+                "?  / F1     this help (any key closes it)",
                 "q / Ctrl-C  quit",
             ]
             .iter()
             .map(|line| Line::raw(*line))
             .collect(),
-            (64, 17),
+            (66, 16),
         ),
     };
     let rect = centered(area, size.0, size.1);
@@ -490,6 +491,10 @@ mod tests {
         assert!(text.contains("Press 'n' to create one"));
         assert!(text.contains("Disconnected"));
         assert!(text.contains("q quit"));
+        assert!(
+            text.contains(" ? help  q quit"),
+            "quit/help hints come first"
+        );
     }
 
     #[test]
@@ -562,6 +567,34 @@ mod tests {
         terminal.draw(|frame| draw(frame, &app)).unwrap();
         press(&mut app, KeyCode::Esc);
         terminal.draw(|frame| draw(frame, &app)).unwrap();
+    }
+
+    #[test]
+    fn help_screen_lists_every_dashboard_key() {
+        let (_dir, mut app) = app();
+        press(&mut app, KeyCode::Char('?'));
+        let text = render(&app);
+        for key in [
+            "Enter / c",
+            "d ",
+            "r ",
+            "t ",
+            "n ",
+            "e ",
+            "x ",
+            "a ",
+            "s ",
+            "l ",
+            "j k",
+            "PgUp PgDn",
+            "Home/End",
+            "? ",
+            "q / Ctrl-C",
+        ] {
+            assert!(text.contains(key), "help is missing {key:?}\n{text}");
+        }
+        press(&mut app, KeyCode::Char('z'));
+        assert!(app.modal.is_none(), "any key closes the help");
     }
 
     #[test]
