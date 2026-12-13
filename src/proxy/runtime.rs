@@ -43,6 +43,7 @@ pub fn run(
     let listener = TcpListener::bind(listen)?;
     listener.set_nonblocking(true)?;
     logger::info(&format!("SOCKS5H proxy listening on {listen}"));
+    crate::events::state(crate::events::ConnState::Connected);
 
     let mut sessions = Vec::<ProxySession>::new();
     let mut direct_sessions = Vec::<DirectProxySession>::new();

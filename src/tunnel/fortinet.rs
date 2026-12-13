@@ -67,11 +67,15 @@ impl FortinetTransport {
         }
 
         let frame: Vec<u8> = self.read_buffer.drain(..total).collect();
-        Ok(Some(PppPacket::decode_from_tls_frame(&frame)?))
+        let packet = PppPacket::decode_from_tls_frame(&frame)?;
+        crate::events::add_rx_packet();
+        Ok(Some(packet))
     }
 
     pub fn write_packet(&mut self, packet: &PppPacket) -> Result<()> {
-        write_tls_packet(&mut self.stream, packet)
+        write_tls_packet(&mut self.stream, packet)?;
+        crate::events::add_tx_packet();
+        Ok(())
     }
 
     pub fn set_read_timeout(&self, timeout: Option<Duration>) -> std::io::Result<()> {

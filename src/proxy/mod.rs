@@ -45,6 +45,21 @@ pub fn run(config: Config, stop_requested: Arc<AtomicBool>) -> Result<()> {
         dns_servers.len()
     ));
 
+    crate::events::emit(crate::events::VpnEvent::Session(Box::new(
+        crate::events::SessionInfo {
+            peer_cert_sha256: prepared.peer_cert_sha256.clone(),
+            gateway: prepared.vpn_config.gateway.clone(),
+            assigned_ip: prepared.vpn_config.assigned_ip.clone(),
+            dns_servers: prepared.vpn_config.dns_servers.clone(),
+            dns_suffix: prepared.vpn_config.dns_suffix.clone(),
+            route_count: route_table.len(),
+            planned_actions: Vec::new(),
+            interface: None,
+            proxy_listen: config.proxy.map(|addr| addr.to_string()),
+        },
+    )));
+    crate::events::state(crate::events::ConnState::Negotiating);
+
     let mut transport = FortinetTransport::new(stream);
     let listen = config.proxy.ok_or_else(|| {
         OpenfortivpnError::Network("proxy mode requires --proxy listen address".to_owned())
@@ -61,6 +76,7 @@ pub fn run(config: Config, stop_requested: Arc<AtomicBool>) -> Result<()> {
         Err(err) => Err(err),
     };
 
+    crate::events::state(crate::events::ConnState::Disconnecting);
     logger::info("logging out from gateway");
     if let Err(err) = TunnelSession::logout(&config, &prepared.cookie) {
         logger::error(&format!("logout failed: {err}"));
