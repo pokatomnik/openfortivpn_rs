@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::app::Connection;
-use crate::config::Config;
+use crate::config::{svpn_cookie_with_prefix, Config};
 use crate::events::{self, ConnState, SessionInfo, VpnEvent};
 use crate::logger;
 use crate::store::{AppSettings, ProfileEntry, Store};
@@ -46,6 +46,10 @@ pub enum Modal {
         title: String,
         input: String,
         action: InputAction,
+    },
+    /// Session cookie (SVPNCOOKIE) entry; connecting with it skips password/OTP login.
+    Cookie {
+        input: String,
     },
     Message(String),
     Help,
@@ -175,26 +179,41 @@ impl App {
     // ----- connection control --------------------------------------------
 
     pub fn connect(&mut self) {
+        self.connect_with(None);
+    }
+
+    /// Builds the engine configuration for the selected profile.
+    fn build_config(&self, cookie: Option<&str>) -> Result<(String, Config), String> {
+        let entry = self
+            .selected_entry()
+            .ok_or_else(|| "No connection selected. Press 'n' to create one.".to_owned())?;
+        let mut config = match &entry.config {
+            Ok(config) => config.clone(),
+            Err(err) => {
+                return Err(format!(
+                    "Profile '{}' is invalid: {err}\nDelete it (x) and create it again.",
+                    entry.name
+                ))
+            }
+        };
+        if let Some(cookie) = cookie {
+            config.cookie = Some(svpn_cookie_with_prefix(cookie));
+        }
+        config.log_verbosity = self.settings.log_verbosity;
+        Ok((entry.name.clone(), config))
+    }
+
+    fn connect_with(&mut self, cookie: Option<&str>) {
         if self.conn.is_some() || self.quitting {
             return;
         }
-        let Some(entry) = self.selected_entry() else {
-            self.modal = Some(Modal::Message(
-                "No connection selected. Press 'n' to create one.".to_owned(),
-            ));
-            return;
-        };
-        let name = entry.name.clone();
-        let mut config: Config = match &entry.config {
-            Ok(config) => config.clone(),
-            Err(err) => {
-                self.modal = Some(Modal::Message(format!(
-                    "Profile '{name}' is invalid: {err}\nDelete it (x) and create it again."
-                )));
+        let (name, config) = match self.build_config(cookie) {
+            Ok(built) => built,
+            Err(message) => {
+                self.modal = Some(Modal::Message(message));
                 return;
             }
         };
-        config.log_verbosity = self.settings.log_verbosity;
         logger::init(false, self.settings.log_verbosity);
 
         self.settings.last_profile = Some(name.clone());
@@ -374,6 +393,13 @@ impl App {
             KeyCode::Enter | KeyCode::Char('c') => self.connect(),
             KeyCode::Char('d') => self.disconnect(),
             KeyCode::Char('r') => self.reconnect(),
+            KeyCode::Char('t') => {
+                if self.conn.is_none() && !self.quitting {
+                    self.modal = Some(Modal::Cookie {
+                        input: String::new(),
+                    });
+                }
+            }
             KeyCode::Char('n') => {
                 let draft = ProfileDraft {
                     name: String::new(),
@@ -627,6 +653,30 @@ impl App {
                         action,
                     })
                 }
+            },
+            Modal::Cookie { mut input } => match key.code {
+                KeyCode::Esc => {}
+                KeyCode::Enter => {
+                    let cookie = input.trim().to_owned();
+                    if cookie.is_empty() {
+                        self.modal = Some(Modal::Cookie { input });
+                    } else {
+                        self.connect_with(Some(&cookie));
+                    }
+                }
+                KeyCode::Backspace => {
+                    input.pop();
+                    self.modal = Some(Modal::Cookie { input });
+                }
+                KeyCode::Char('u') if ctrl => {
+                    input.clear();
+                    self.modal = Some(Modal::Cookie { input });
+                }
+                KeyCode::Char(ch) if !ctrl => {
+                    input.push(ch);
+                    self.modal = Some(Modal::Cookie { input });
+                }
+                _ => self.modal = Some(Modal::Cookie { input }),
             },
             Modal::Message(_) | Modal::Help => {}
         }
@@ -897,6 +947,32 @@ mod tests {
         assert_eq!(app.log_offset, offset + 1);
         press(&mut app, KeyCode::End);
         assert_eq!(app.log_offset, 0);
+    }
+
+    #[test]
+    fn cookie_modal_builds_config_with_prefixed_cookie_and_is_not_saved() {
+        let (_dir, mut app) = app();
+        create_profile(&mut app, "work", "vpn.example");
+
+        // 't' opens the cookie dialog; Esc and empty input never connect.
+        press(&mut app, KeyCode::Char('t'));
+        assert!(matches!(app.modal, Some(Modal::Cookie { .. })));
+        press(&mut app, KeyCode::Enter);
+        assert!(matches!(app.modal, Some(Modal::Cookie { .. })));
+        press(&mut app, KeyCode::Esc);
+        assert!(app.modal.is_none() && app.conn.is_none());
+
+        let (name, config) = app.build_config(Some("abc123")).unwrap();
+        assert_eq!(name, "work");
+        assert_eq!(config.cookie.as_deref(), Some("SVPNCOOKIE=abc123"));
+        let (_, config) = app.build_config(Some("SVPNCOOKIE=abc123")).unwrap();
+        assert_eq!(config.cookie.as_deref(), Some("SVPNCOOKIE=abc123"));
+        assert!(!crate::app::needs_password(&config));
+        assert_eq!(app.build_config(None).unwrap().1.cookie, None);
+
+        // The cookie must never reach the profile file.
+        let text = std::fs::read_to_string(app.store.profile_path("work").unwrap()).unwrap();
+        assert!(!text.contains("abc123") && !text.contains("cookie"));
     }
 
     #[test]

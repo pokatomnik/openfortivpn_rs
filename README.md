@@ -30,6 +30,7 @@ log.
 | `Enter`, `c` | Connect with the selected profile |
 | `d` | Disconnect |
 | `r` | Reconnect |
+| `t` | Connect with a session cookie (paste `SVPNCOOKIE`; password and OTP are skipped) |
 | `n` | New connection (wizard) |
 | `e` | Edit the selected connection |
 | `x` | Delete the connection (an external file is only removed from the list) |
@@ -41,6 +42,7 @@ log.
 | `?` | Help |
 | `q`, `Ctrl-C` | Quit (disconnects first) |
 
+The session cookie is used for one connection only and is never written to disk.
 Passwords and one-time codes are requested in a masked dialog when the gateway
 needs them. They are not stored by the wizard.
 
@@ -196,7 +198,8 @@ Running `openfortivpn vpn-gateway:8443 --username=foo` no longer works.
    | --- | --- |
    | `-v`, `-q` | `log-verbosity` in the application settings, or `l` on the dashboard |
    | `--use-syslog` | Removed; logs are shown on the dashboard |
-   | `--cookie`, `--cookie-on-stdin` | Removed; use a regular login or SAML |
+   | `--cookie` | `t` on the dashboard: paste the cookie into a masked dialog |
+   | `--cookie-on-stdin` | Removed (stdin belongs to the UI); paste the cookie with `t` instead |
    | `--config`, `-c PATH` | `openfortivpn PATH`, or `a` on the dashboard |
    | Reconnect prompt after a disconnect | `r` on the dashboard |
    | Ctrl-C to stop | `d` to disconnect, `q` or `Ctrl-C` to quit |
@@ -291,6 +294,11 @@ Restrict delegated access to trusted users because `pppd-plugin` and
 
 SSO/SAML/2FA
 ------------
+
+If the gateway requires a JavaScript-capable browser, obtain a session cookie
+with a browser-based login helper such as
+[openfortivpn-webview](https://github.com/gm-vm/openfortivpn-webview) and use
+`t` on the dashboard to connect with it.
 
 Set the "SAML login port" on the Authentication step (or `saml-login = 8020`).
 On connect, open the authentication URL shown in the log and follow the

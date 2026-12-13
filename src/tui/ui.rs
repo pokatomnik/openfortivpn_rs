@@ -52,7 +52,7 @@ fn hints_line(app: &App) -> String {
         return " Disconnecting, please wait...".to_owned();
     }
     let hints = String::from(
-        " Enter connect  d disconnect  r reconnect  n new  e edit  x delete  a add  s settings  l log  ? help  q quit",
+        " Enter connect  d disconnect  r reconnect  t cookie  n new  e edit  x del  a add  s settings  l log  ? help  q quit",
     );
     hints
 }
@@ -387,6 +387,19 @@ fn draw_modal(frame: &mut Frame, modal: &Modal, area: Rect) {
             ],
             (70, 7),
         ),
+        Modal::Cookie { input } => (
+            "Connect with session cookie",
+            vec![
+                Line::raw("Paste SVPNCOOKIE (the SVPNCOOKIE= prefix is optional):"),
+                Line::raw(format!("{}█", "•".repeat(input.chars().count()))),
+                Line::raw(""),
+                Line::styled(
+                    "Enter connect   Ctrl-U clear   Esc cancel",
+                    Style::default().fg(Color::DarkGray),
+                ),
+            ],
+            (70, 7),
+        ),
         Modal::Message(text) => (
             "Notice",
             vec![
@@ -402,6 +415,7 @@ fn draw_modal(frame: &mut Frame, modal: &Modal, area: Rect) {
                 "Enter / c   connect to the selected profile",
                 "d           disconnect",
                 "r           reconnect",
+                "t           connect with a session cookie (token)",
                 "n           new connection (wizard)",
                 "e           edit selected connection",
                 "x           delete connection",
@@ -415,7 +429,7 @@ fn draw_modal(frame: &mut Frame, modal: &Modal, area: Rect) {
             .iter()
             .map(|line| Line::raw(*line))
             .collect(),
-            (64, 16),
+            (64, 17),
         ),
     };
     let rect = centered(area, size.0, size.1);
@@ -443,12 +457,12 @@ mod tests {
     use ratatui::Terminal;
 
     fn render(app: &App) -> String {
-        let mut terminal = Terminal::new(TestBackend::new(110, 34)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(120, 34)).unwrap();
         terminal.draw(|frame| draw(frame, app)).unwrap();
         let buffer = terminal.backend().buffer().clone();
         buffer
             .content()
-            .chunks(110)
+            .chunks(120)
             .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
             .collect::<Vec<_>>()
             .join("\n")
