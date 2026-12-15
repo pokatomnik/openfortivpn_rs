@@ -25,7 +25,7 @@ jobs:
       matrix:
         include:
           - name: macOS arm64
-            os: macos-14
+            os: macos-15
             target: aarch64-apple-darwin
             binary: openfortivpn
             archive: openfortivpn-macos-arm64.tar.gz
