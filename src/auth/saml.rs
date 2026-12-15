@@ -62,6 +62,14 @@ pub fn parse_callback_request(request: &str) -> std::result::Result<String, Saml
 }
 
 pub fn wait_for_session_id(config: &Config) -> Result<String> {
+    wait_for_session_id_until(config, &|| false)
+}
+
+/// Like [`wait_for_session_id`], but aborts when `should_stop` returns true.
+pub fn wait_for_session_id_until(
+    config: &Config,
+    should_stop: &dyn Fn() -> bool,
+) -> Result<String> {
     let port = config.saml_port.ok_or_else(|| {
         OpenfortivpnError::Auth("SAML callback port is not configured".to_owned())
     })?;
@@ -75,17 +83,21 @@ pub fn wait_for_session_id(config: &Config) -> Result<String> {
     logger::info(&format!("Listening for SAML login on port {port}"));
     logger::info(&format!("Authenticate at '{}'", authentication_url(config)));
 
-    wait_for_session_id_on_listener(&listener, 5, Duration::from_secs(10))
+    wait_for_session_id_on_listener(&listener, 5, Duration::from_secs(10), should_stop)
 }
 
 fn wait_for_session_id_on_listener(
     listener: &TcpListener,
     max_tries: usize,
     timeout_per_try: Duration,
+    should_stop: &dyn Fn() -> bool,
 ) -> Result<String> {
     for _ in 0..max_tries {
         let deadline = Instant::now() + timeout_per_try;
         loop {
+            if should_stop() {
+                return Err(OpenfortivpnError::Auth("SAML login interrupted".to_owned()));
+            }
             match listener.accept() {
                 Ok((mut stream, _)) => match process_callback_stream(&mut stream) {
                     Ok(id) => return Ok(id),
@@ -217,7 +229,8 @@ mod tests {
             assert!(response.contains("SAML session id received"));
         });
 
-        let id = wait_for_session_id_on_listener(&listener, 1, Duration::from_secs(2)).unwrap();
+        let id = wait_for_session_id_on_listener(&listener, 1, Duration::from_secs(2), &|| false)
+            .unwrap();
         client.join().unwrap();
         assert_eq!(id, "abc-123");
     }

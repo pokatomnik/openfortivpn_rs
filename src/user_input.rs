@@ -1,11 +1,28 @@
 use std::io::Write;
+use std::sync::{Arc, Mutex};
 
 #[cfg(unix)]
 use crate::error::OpenfortivpnError;
 use crate::error::Result;
 use crate::pinentry;
 
+/// Front-end hook that answers secret requests (password, OTP) instead of the terminal.
+pub type SecretHandler = Arc<dyn Fn(&str, &str) -> Result<String> + Send + Sync>;
+
+static SECRET_HANDLER: Mutex<Option<SecretHandler>> = Mutex::new(None);
+
+/// Installs (or clears) the secret handler. The handler receives `(hint, prompt)`.
+pub fn set_secret_handler(handler: Option<SecretHandler>) {
+    if let Ok(mut guard) = SECRET_HANDLER.lock() {
+        *guard = handler;
+    }
+}
+
 pub fn read_secret(pinentry_program: Option<&str>, hint: &str, prompt: &str) -> Result<String> {
+    let handler = SECRET_HANDLER.lock().ok().and_then(|guard| guard.clone());
+    if let Some(handler) = handler {
+        return handler(hint, prompt);
+    }
     if let Some(program) = pinentry_program.filter(|program| !program.is_empty()) {
         return pinentry::read_password(program, hint, prompt);
     }
@@ -81,6 +98,16 @@ pub fn secret_hint(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn secret_handler_overrides_terminal() {
+        set_secret_handler(Some(Arc::new(|hint, prompt| {
+            Ok(format!("{hint}|{prompt}"))
+        })));
+        let value = read_secret(None, "h", "p").unwrap();
+        set_secret_handler(None);
+        assert_eq!(value, "h|p");
+    }
 
     #[test]
     fn builds_secret_hint_like_c() {

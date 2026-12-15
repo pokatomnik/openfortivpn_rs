@@ -1,7 +1,9 @@
+pub mod app;
 pub mod auth;
 pub mod cli;
 pub mod config;
 pub mod error;
+pub mod events;
 pub mod hdlc;
 pub mod http;
 pub mod logger;
@@ -9,6 +11,8 @@ pub mod net_apply;
 pub mod net_plan;
 pub mod pinentry;
 pub mod proxy;
+pub mod store;
 pub mod tls;
+pub mod tui;
 pub mod tunnel;
 pub mod user_input;

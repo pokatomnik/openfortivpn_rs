@@ -55,7 +55,12 @@ fn log(level: u8, prefix: &str, syslog_priority: SyslogPriority, message: &str) 
         return;
     }
 
-    if USE_SYSLOG.load(Ordering::Relaxed) {
+    if crate::events::is_active() {
+        crate::events::emit(crate::events::VpnEvent::Log {
+            level,
+            message: message.to_owned(),
+        });
+    } else if USE_SYSLOG.load(Ordering::Relaxed) {
         syslog(syslog_priority, message);
     } else {
         let mut stdout = io::stdout().lock();

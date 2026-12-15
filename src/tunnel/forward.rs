@@ -125,6 +125,7 @@ mod unix {
                     for packet in decoder.push_bytes(&buf[..n])? {
                         tls_out.push(packet.encode_for_tls()?);
                         stats.pty_to_tls_packets += 1;
+                        crate::events::add_tx_packet();
                     }
                 }
                 Err(err) if err.kind() == ErrorKind::WouldBlock => return Ok(()),
@@ -155,6 +156,7 @@ mod unix {
                         }
                         pty_out.push(encode_packet_for_pty(hdlc_encoder, &packet));
                         stats.tls_to_pty_packets += 1;
+                        crate::events::add_rx_packet();
                     }
                 }
                 Err(err) if err.kind() == ErrorKind::WouldBlock => return Ok(()),
