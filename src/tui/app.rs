@@ -15,6 +15,7 @@ use crate::store::{AppSettings, ProfileEntry, Store};
 use crate::tui::form::{profile_form, settings_form, Form, FormOutcome, ProfileDraft};
 
 const LOG_LEVELS: [u8; 4] = [2, 3, 4, 6];
+const LOG_PAGE_LINES: usize = 10;
 
 /// A request for a secret coming from the connection thread.
 pub struct SecretRequest {
@@ -81,6 +82,8 @@ pub struct App {
     pub logs: VecDeque<LogLine>,
     /// Lines scrolled up from the bottom; 0 follows the newest line.
     pub log_offset: usize,
+    /// Whether directional keys control the log instead of the profile list.
+    pub log_focused: bool,
     pub connected_since: Option<Instant>,
     pub last_error: Option<String>,
     pub quitting: bool,
@@ -130,6 +133,7 @@ impl App {
             active_profile: None,
             logs: VecDeque::new(),
             log_offset: 0,
+            log_focused: false,
             connected_since: None,
             last_error: None,
             quitting: false,
@@ -384,9 +388,18 @@ impl App {
         match key.code {
             KeyCode::Char('c') if ctrl => self.request_quit(),
             KeyCode::Char('q') => self.request_quit(),
-            KeyCode::Up | KeyCode::Char('k') => self.selected = self.selected.saturating_sub(1),
+            KeyCode::Tab | KeyCode::BackTab => self.log_focused = !self.log_focused,
+            KeyCode::Up | KeyCode::Char('k') => {
+                if self.log_focused {
+                    self.scroll_log_up(1);
+                } else {
+                    self.selected = self.selected.saturating_sub(1);
+                }
+            }
             KeyCode::Down | KeyCode::Char('j') => {
-                if self.selected + 1 < self.profiles.len() {
+                if self.log_focused {
+                    self.scroll_log_down(1);
+                } else if self.selected + 1 < self.profiles.len() {
                     self.selected += 1;
                 }
             }
@@ -421,14 +434,23 @@ impl App {
             }
             KeyCode::Char('l') => self.cycle_log_level(),
             KeyCode::Char('?') | KeyCode::F(1) => self.modal = Some(Modal::Help),
-            KeyCode::PageUp => {
-                self.log_offset = (self.log_offset + 10).min(self.logs.len().saturating_sub(1))
-            }
-            KeyCode::PageDown => self.log_offset = self.log_offset.saturating_sub(10),
+            KeyCode::PageUp => self.scroll_log_up(LOG_PAGE_LINES),
+            KeyCode::PageDown => self.scroll_log_down(LOG_PAGE_LINES),
             KeyCode::Home => self.log_offset = self.logs.len().saturating_sub(1),
             KeyCode::End => self.log_offset = 0,
             _ => {}
         }
+    }
+
+    fn scroll_log_up(&mut self, lines: usize) {
+        self.log_offset = self
+            .log_offset
+            .saturating_add(lines)
+            .min(self.logs.len().saturating_sub(1));
+    }
+
+    fn scroll_log_down(&mut self, lines: usize) {
+        self.log_offset = self.log_offset.saturating_sub(lines);
     }
 
     fn edit_selected(&mut self) {
@@ -947,6 +969,34 @@ mod tests {
         assert_eq!(app.log_offset, offset + 1);
         press(&mut app, KeyCode::End);
         assert_eq!(app.log_offset, 0);
+    }
+
+    #[test]
+    fn directional_and_vim_keys_scroll_the_focused_log() {
+        let (_dir, mut app) = app();
+        create_profile(&mut app, "first", "first.example");
+        create_profile(&mut app, "second", "second.example");
+        app.selected = 0;
+        for i in 0..30 {
+            app.push_log(3, format!("line {i}"));
+        }
+
+        press(&mut app, KeyCode::Tab);
+        assert!(app.log_focused);
+        press(&mut app, KeyCode::Up);
+        assert_eq!(app.log_offset, 1);
+        press(&mut app, KeyCode::Char('k'));
+        assert_eq!(app.log_offset, 2);
+        press(&mut app, KeyCode::Down);
+        assert_eq!(app.log_offset, 1);
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(app.log_offset, 0);
+        assert_eq!(app.selected, 0);
+
+        press(&mut app, KeyCode::Tab);
+        assert!(!app.log_focused);
+        press(&mut app, KeyCode::Down);
+        assert_eq!(app.selected, 1);
     }
 
     #[test]
