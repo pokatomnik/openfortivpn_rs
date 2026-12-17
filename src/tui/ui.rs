@@ -76,9 +76,19 @@ fn draw_profiles(frame: &mut Frame, app: &App, area: Rect) {
             ListItem::new(Line::from(spans)).style(style)
         })
         .collect();
+    let profile_focused = !app.log_focused;
     let block = Block::default()
         .borders(Borders::ALL)
-        .title(" Connections ");
+        .title(if profile_focused {
+            " Connections [focus] "
+        } else {
+            " Connections "
+        })
+        .border_style(if profile_focused {
+            Style::default().fg(Color::Cyan)
+        } else {
+            Style::default()
+        });
     if items.is_empty() {
         frame.render_widget(
             Paragraph::new("No connections.\nPress 'n' to create one.")
@@ -206,29 +216,85 @@ fn level_style(level: u8) -> Style {
 }
 
 fn draw_logs(frame: &mut Frame, app: &App, area: Rect) {
-    let height = area.height.saturating_sub(2) as usize;
     let total = app.logs.len();
-    let end = total.saturating_sub(app.log_offset);
-    let start = end.saturating_sub(height);
+    let visible_height = area.height.saturating_sub(2) as usize;
+    let max_offset = total.saturating_sub(visible_height);
+    let offset = app.log_offset.min(max_offset);
+    let end = total.saturating_sub(offset);
+    let start = end.saturating_sub(visible_height);
+    let range = if end > start {
+        format!("{}-{} / {}", start + 1, end, total)
+    } else {
+        format!("0 / {total}")
+    };
+    let title = format!(
+        " Log {}{} [level {}] ",
+        if app.log_focused { "[focus] " } else { "" },
+        range,
+        app.settings.log_verbosity
+    );
+    let focused_style = if app.log_focused {
+        Style::default().fg(Color::Cyan)
+    } else {
+        Style::default()
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(title)
+        .border_style(focused_style);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
     let lines: Vec<Line> = app
         .logs
         .iter()
         .skip(start)
-        .take(end - start)
+        .take(end.saturating_sub(start))
         .map(|line| Line::styled(line.text.clone(), level_style(line.level)))
         .collect();
-    let title = if app.log_offset > 0 {
-        format!(
-            " Log (scrolled, End = follow) [level {}] ",
-            app.settings.log_verbosity
-        )
+    let has_scrollbar = total > visible_height && inner.width > 1 && inner.height > 0;
+    let text_area = if has_scrollbar {
+        Rect {
+            width: inner.width - 1,
+            ..inner
+        }
     } else {
-        format!(" Log [level {}] ", app.settings.log_verbosity)
+        inner
     };
-    frame.render_widget(
-        Paragraph::new(lines).block(Block::default().borders(Borders::ALL).title(title)),
-        area,
-    );
+    frame.render_widget(Paragraph::new(lines), text_area);
+
+    if has_scrollbar {
+        let track_height = inner.height as usize;
+        let thumb_height = (track_height * visible_height / total)
+            .max(1)
+            .min(track_height);
+        let track_travel = track_height.saturating_sub(thumb_height);
+        let thumb_start = if max_offset == 0 {
+            0
+        } else {
+            max_offset
+                .saturating_sub(offset)
+                .saturating_mul(track_travel)
+                / max_offset
+        };
+        let scrollbar: Vec<Line> = (0..track_height)
+            .map(|row| {
+                if (thumb_start..thumb_start + thumb_height).contains(&row) {
+                    Line::styled("█", Style::default().fg(Color::Cyan))
+                } else {
+                    Line::styled("│", Style::default().fg(Color::DarkGray))
+                }
+            })
+            .collect();
+        frame.render_widget(
+            Paragraph::new(scrollbar),
+            Rect {
+                x: inner.x + inner.width - 1,
+                width: 1,
+                ..inner
+            },
+        );
+    }
 }
 
 // ----- forms ------------------------------------------------------------------
@@ -422,8 +488,9 @@ fn draw_modal(frame: &mut Frame, modal: &Modal, area: Rect) {
                 "a           add a profile file stored elsewhere",
                 "s           application settings",
                 "l           cycle log verbosity",
-                "↑↓ / j k    select connection",
-                "PgUp PgDn   scroll log   Home/End: oldest/follow",
+                "Tab         focus connections or log",
+                "↑↓ / j k    select or scroll one log line",
+                "PgUp PgDn   scroll a log page   Home/End: oldest/follow",
                 "?  / F1     this help (any key closes it)",
                 "q / Ctrl-C  quit",
             ]

@@ -78,7 +78,10 @@ impl AppliedNetworkPlan {
     }
 
     fn record_route(&mut self, route: &str) {
-        logger::info(&format!("applied VPN route {}", route.escape_debug()));
+        // The planned route action is already described in the connection log;
+        // here it is only recorded for rollback.
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let _ = route;
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(file) = &mut self.routes_file {
             if let Err(err) = file.append(route) {
