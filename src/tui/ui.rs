@@ -497,7 +497,7 @@ fn draw_modal(frame: &mut Frame, modal: &Modal, area: Rect) {
             .iter()
             .map(|line| Line::raw(*line))
             .collect(),
-            (66, 16),
+            (72, 20),
         ),
     };
     let rect = centered(area, size.0, size.1);
@@ -652,6 +652,7 @@ mod tests {
             "a ",
             "s ",
             "l ",
+            "Tab ",
             "j k",
             "PgUp PgDn",
             "Home/End",

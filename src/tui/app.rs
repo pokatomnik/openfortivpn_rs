@@ -972,6 +972,34 @@ mod tests {
     }
 
     #[test]
+    fn directional_and_vim_keys_scroll_the_focused_log() {
+        let (_dir, mut app) = app();
+        create_profile(&mut app, "first", "first.example");
+        create_profile(&mut app, "second", "second.example");
+        app.selected = 0;
+        for i in 0..30 {
+            app.push_log(3, format!("line {i}"));
+        }
+
+        press(&mut app, KeyCode::Tab);
+        assert!(app.log_focused);
+        press(&mut app, KeyCode::Up);
+        assert_eq!(app.log_offset, 1);
+        press(&mut app, KeyCode::Char('k'));
+        assert_eq!(app.log_offset, 2);
+        press(&mut app, KeyCode::Down);
+        assert_eq!(app.log_offset, 1);
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(app.log_offset, 0);
+        assert_eq!(app.selected, 0);
+
+        press(&mut app, KeyCode::Tab);
+        assert!(!app.log_focused);
+        press(&mut app, KeyCode::Down);
+        assert_eq!(app.selected, 1);
+    }
+
+    #[test]
     fn cookie_modal_builds_config_with_prefixed_cookie_and_is_not_saved() {
         let (_dir, mut app) = app();
         create_profile(&mut app, "work", "vpn.example");
